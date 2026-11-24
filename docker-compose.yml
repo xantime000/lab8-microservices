@@ -1,0 +1,181 @@
+version: '3.8'
+
+services:
+  # -------------------------------------------------------------
+  # Observability Infrastructure
+  # -------------------------------------------------------------
+  jaeger:
+    image: jaegertracing/all-in-one:1.50
+    container_name: lab8-jaeger
+    ports:
+      - "16686:16686" # Web UI
+      - "4318:4318"   # OTLP HTTP receiver
+      - "4317:4317"   # OTLP gRPC receiver
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.47.0
+    container_name: lab8-prometheus
+    ports:
+      - "9090:9090" # Web UI & API
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-lifecycle
+    restart: unless-stopped
+
+  loki:
+    image: grafana/loki:2.9.0
+    container_name: lab8-loki
+    ports:
+      - "3100:3100" # HTTP API
+    volumes:
+      - ./loki/loki-config.yml:/etc/loki/local-config.yaml:ro
+    command: -config.file=/etc/loki/local-config.yaml
+    restart: unless-stopped
+
+  promtail:
+    image: grafana/promtail:2.9.0
+    container_name: lab8-promtail
+    volumes:
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - ./promtail/promtail-config.yml:/etc/promtail/config.yml:ro
+      - shared-logs:/var/log/services:ro
+    command: -config.file=/etc/promtail/config.yml
+    depends_on:
+      - loki
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:10.1.0
+    container_name: lab8-grafana
+    ports:
+      - "3000:3000" # Web UI
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+    depends_on:
+      - prometheus
+      - loki
+      - jaeger
+    restart: unless-stopped
+
+  # -------------------------------------------------------------
+  # Application Microservices
+  # -------------------------------------------------------------
+  gateway:
+    build:
+      context: .
+      dockerfile: api_gateway/Dockerfile
+    container_name: lab8-gateway
+    ports:
+      - "8000:8000"
+    environment:
+      - JAEGER_OTLP_ENDPOINT=http://jaeger:4318/v1/traces
+      - AUTH_SERVICE_URL=http://auth_service:8001
+      - CATALOG_SERVICE_URL=http://catalog_service:8002
+      - ORDER_SERVICE_URL=http://order_service:8003
+      - LOG_DIR=/var/log/services
+    volumes:
+      - shared-logs:/var/log/services
+    depends_on:
+      - jaeger
+      - auth_service
+      - catalog_service
+      - order_service
+    restart: unless-stopped
+
+  auth_service:
+    build:
+      context: .
+      dockerfile: auth_service/Dockerfile
+    container_name: lab8-auth-service
+    ports:
+      - "8001:8001"
+    environment:
+      - JAEGER_OTLP_ENDPOINT=http://jaeger:4318/v1/traces
+      - LOG_DIR=/var/log/services
+    volumes:
+      - shared-logs:/var/log/services
+    depends_on:
+      - jaeger
+    restart: unless-stopped
+
+  catalog_service:
+    build:
+      context: .
+      dockerfile: catalog_service/Dockerfile
+    container_name: lab8-catalog-service
+    ports:
+      - "8002:8002"
+    environment:
+      - JAEGER_OTLP_ENDPOINT=http://jaeger:4318/v1/traces
+      - LOG_DIR=/var/log/services
+    volumes:
+      - shared-logs:/var/log/services
+    depends_on:
+      - jaeger
+    restart: unless-stopped
+
+  order_service:
+    build:
+      context: .
+      dockerfile: order_service/Dockerfile
+    container_name: lab8-order-service
+    ports:
+      - "8003:8003"
+    environment:
+      - JAEGER_OTLP_ENDPOINT=http://jaeger:4318/v1/traces
+      - PAYMENT_SERVICE_URL=http://payment_service:8004
+      - LOG_DIR=/var/log/services
+    volumes:
+      - shared-logs:/var/log/services
+    depends_on:
+      - jaeger
+      - payment_service
+    restart: unless-stopped
+
+  payment_service:
+    build:
+      context: .
+      dockerfile: payment_service/Dockerfile
+    container_name: lab8-payment-service
+    ports:
+      - "8004:8004"
+    environment:
+      - JAEGER_OTLP_ENDPOINT=http://jaeger:4318/v1/traces
+      - NOTIFICATION_SERVICE_URL=http://notification_service:8005
+      - LOG_DIR=/var/log/services
+    volumes:
+      - shared-logs:/var/log/services
+    depends_on:
+      - jaeger
+      - notification_service
+    restart: unless-stopped
+
+  notification_service:
+    build:
+      context: .
+      dockerfile: notification_service/Dockerfile
+    container_name: lab8-notification-service
+    ports:
+      - "8005:8005"
+    environment:
+      - JAEGER_OTLP_ENDPOINT=http://jaeger:4318/v1/traces
+      - LOG_DIR=/var/log/services
+    volumes:
+      - shared-logs:/var/log/services
+    depends_on:
+      - jaeger
+    restart: unless-stopped
+
+volumes:
+  shared-logs:
